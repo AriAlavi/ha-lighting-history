@@ -1,0 +1,4 @@
+astral>=3.2,<4
+certifi
+jsonschema>=4.18,<5
+tzdata

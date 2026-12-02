@@ -1,0 +1,144 @@
+import json
+import sqlite3
+import unittest
+from contextlib import closing
+from copy import deepcopy
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
+
+from ha_snapshot import HomeAssistantSnapshotFromJSON
+from lights import WIZLight, WLEDLight, WLEDLightSource, WizLightSource
+from local_state import LocalSnapshot
+from world_state import WorldSnapshot
+from wrtier import WriteToDatabase
+
+
+EXAMPLE = Path(__file__).with_name("ha_snapshot.example.json").read_text(encoding="utf-8")
+
+
+class SnapshotContractTest(unittest.TestCase):
+    def setUp(self):
+        gateway = patch("world_state.CloudCoverageGateway.get_cloud_coverage", return_value=62.0)
+        self.coverage = gateway.start()
+        self.addCleanup(gateway.stop)
+
+    def test_example_builds_typed_snapshot(self):
+        snapshot = HomeAssistantSnapshotFromJSON(EXAMPLE)
+        self.assertIsInstance(snapshot.world_snapshot, WorldSnapshot)
+        self.assertEqual(snapshot.world_snapshot.cloud_coverage, 62.0)
+        self.assertEqual(snapshot.local_snapshot, LocalSnapshot(True, False, 240.5, 75.0))
+        self.assertIsInstance(snapshot.local_snapshot.living_room_lux, float)
+        self.assertEqual(set(snapshot.wiz_lights), set(WizLightSource))
+        self.assertEqual(set(snapshot.wled_lights), set(WLEDLightSource))
+        self.assertTrue(all(isinstance(key, WizLightSource) for key in snapshot.wiz_lights))
+        self.assertTrue(all(isinstance(key, WLEDLightSource) for key in snapshot.wled_lights))
+        self.assertEqual(snapshot.wiz_lights[WizLightSource.KITCHEN_1],
+                         WIZLight(True, 200, "rgbw", 255, 100, 0, 0, 0, ""))
+        self.assertEqual(snapshot.wled_lights[WLEDLightSource.BAR],
+                         WLEDLight(True, 255, "Rainbow", 30, 100, 255, 64, 32, 0))
+        self.assertIs(snapshot.wiz_lights[WizLightSource.KITCHEN_2].enabled, False)
+        self.assertIs(snapshot.wled_lights[WLEDLightSource.SUS].enabled, False)
+
+    def test_stale_light_fields_are_zeroed(self):
+        payload = json.loads(EXAMPLE)
+        wiz, wled = payload["wiz_lights"], payload["wled_lights"]
+        wiz["Kitchen 1"].update(color_mode="color_temp", effect="Ocean")
+        wiz["Kitchen 2"]["effect"] = "Ocean"
+        wled["Lower Cabinet"]["enabled"] = False
+        wled["Couch"]["brightness"] = 0
+        snapshot = HomeAssistantSnapshotFromJSON(json.dumps(payload))
+
+        # A lit WiZ light keeps only the fields of its active color mode.
+        self.assertEqual(snapshot.wiz_lights[WizLightSource.KITCHEN_1],
+                         WIZLight(True, 200, "color_temp", 0, 0, 0, 0, 2700, "Ocean"))
+        # An off light keeps only `enabled` and, for WiZ, `color_mode`.
+        self.assertEqual(snapshot.wiz_lights[WizLightSource.KITCHEN_2],
+                         WIZLight(False, 0, "color_temp", 0, 0, 0, 0, 0, ""))
+        self.assertEqual(snapshot.wled_lights[WLEDLightSource.LOWER_CABINET],
+                         WLEDLight(False, 0, "", 0, 0, 0, 0, 0, 0))
+        # Brightness 0 emits nothing even while enabled.
+        self.assertEqual(snapshot.wled_lights[WLEDLightSource.COUCH],
+                         WLEDLight(True, 0, "", 0, 0, 0, 0, 0, 0))
+        # The static pattern ignores speed and intensity.
+        self.assertEqual(snapshot.wled_lights[WLEDLightSource.OFFICE],
+                         WLEDLight(True, 180, "Solid", 0, 0, 0, 0, 0, 255))
+        # An animated pattern keeps them.
+        self.assertEqual(snapshot.wled_lights[WLEDLightSource.BAR],
+                         WLEDLight(True, 255, "Rainbow", 30, 100, 255, 64, 32, 0))
+
+    def test_lux_readings_are_saved_with_each_snapshot(self):
+        payload = json.loads(EXAMPLE)
+        readings = [(0, 12.75), (83.5, 0)]
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "history.sqlite3"
+            for office_lux, living_room_lux in readings:
+                payload["local_snapshot"].update(office_lux=office_lux, living_room_lux=living_room_lux)
+                WriteToDatabase(HomeAssistantSnapshotFromJSON(json.dumps(payload)), path)
+            with closing(sqlite3.connect(path)) as db:
+                rows = db.execute("SELECT office_lux, living_room_lux FROM snapshots ORDER BY id")
+                self.assertEqual(rows.fetchall(), readings)
+
+    def test_cloud_coverage_migrates_and_persists(self):
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "history.sqlite3"
+            WriteToDatabase(HomeAssistantSnapshotFromJSON(EXAMPLE), path)
+            with closing(sqlite3.connect(path)) as db, db:
+                db.execute("ALTER TABLE snapshots DROP COLUMN cloud_coverage")
+                db.execute("PRAGMA user_version = 2")
+            for coverage in (0.0, None, 62.5):
+                self.coverage.return_value = coverage
+                WriteToDatabase(HomeAssistantSnapshotFromJSON(EXAMPLE), path)
+            with closing(sqlite3.connect(path)) as db:
+                rows = db.execute("SELECT cloud_coverage FROM snapshots ORDER BY id")
+                self.assertEqual(rows.fetchall(), [(None,), (0.0,), (None,), (62.5,)])
+
+    @patch("ha_snapshot.BuildWorldSnapshot")
+    def test_every_example_key_is_required(self, build_world):
+        payload = json.loads(EXAMPLE)
+
+        def check_keys(obj, path):
+            for key, value in obj.items():
+                with self.subTest(path=(*path, key)):
+                    incomplete = deepcopy(payload)
+                    parent = incomplete
+                    for part in path:
+                        parent = parent[part]
+                    del parent[key]
+                    with self.assertRaises(ValueError):
+                        HomeAssistantSnapshotFromJSON(json.dumps(incomplete))
+                if isinstance(value, dict):
+                    check_keys(value, (*path, key))
+
+        check_keys(payload, ())
+        build_world.assert_not_called()
+
+    def test_rejects_unknown_keys_and_invalid_values(self):
+        for path, key, value in [
+            ((), "world_snapshot", {}),
+            (("wiz_lights",), "Kitchen 3", {}),
+            (("local_snapshot",), "projector_on", 1),
+            (("local_snapshot",), "office_lux", -1),
+            (("local_snapshot",), "office_lux", True),
+            (("local_snapshot",), "living_room_lux", "12.5"),
+            (("wiz_lights", "Kitchen 2"), "enabled", "false"),
+            (("wled_lights", "Office"), "enabled", 1),
+            (("wled_lights", "SUS"), "r_color", -1),
+            (("wled_lights", "SUS"), "g_color", 256),
+            (("wled_lights", "SUS"), "b_color", 2.5),
+            (("wled_lights", "SUS"), "w_color", True),
+            (("wiz_lights", "Kitchen 2"), "color_mode", "rgb"),
+            (("wiz_lights", "Kitchen 1"), "effect", None),
+            (("wiz_lights", "Kitchen 1"), "r_color", 256),
+            (("wled_lights", "Office"), "brightness", False),
+            (("wled_lights", "Office"), "speed", -1),
+            (("wled_lights", "Office"), "intensity", 100.5),
+        ]:
+            with self.subTest(path=path, key=key, value=value):
+                payload = json.loads(EXAMPLE)
+                parent = payload
+                for part in path:
+                    parent = parent[part]
+                parent[key] = value
+                with self.assertRaises(ValueError):
+                    HomeAssistantSnapshotFromJSON(json.dumps(payload))

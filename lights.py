@@ -18,16 +18,20 @@ class WizLightSource(StrEnum):
 
 @dataclass(frozen=True)
 class WLEDLight:
-    light_source: WLEDLightSource
+    enabled: bool
     brightness: int  # (0-255)
     pattern: str
     speed: int  # (0-100)
     intensity: int  # (0-100)
+    r_color: int  # (0-255)
+    g_color: int  # (0-255)
+    b_color: int  # (0-255)
+    w_color: int  # (0-255)
 
 
 @dataclass(frozen=True)
 class WIZLight:
-    light_source: WizLightSource
+    enabled: bool
     brighttness: int  # (0-255)
     color_mode: str  # (rgbw, color_temp)
     r_color: int  # (0-255)
