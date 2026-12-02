@@ -3,16 +3,17 @@ import sqlite3
 import unittest
 from contextlib import closing, contextmanager
 from copy import deepcopy
+from dataclasses import replace
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
-from data_repository import DataRepository
-from ha_snapshot import HomeAssistantSnapshotFromJSON
+from data_repository import repository
+from ha_snapshot import HistoricalSnapshot, HomeAssistantSnapshotFromJSON
 from lights import WIZLight, WLEDLight, WLEDLightSource, WizLightSource
 from local_state import LocalSnapshot
 from world_state import WorldSnapshot
-from wrtier import WriteToDatabase
 
 
 EXAMPLE = Path(__file__).with_name("ha_snapshot.example.json").read_text(encoding="utf-8")
@@ -80,7 +81,6 @@ class SnapshotContractTest(unittest.TestCase):
         payload = json.loads(EXAMPLE)
         readings = [(0, 12.75), (83.5, 0)]
         with temporary_database() as path:
-            repository = DataRepository()
             for office_lux, living_room_lux in readings:
                 payload["local_snapshot"].update(office_lux=office_lux, living_room_lux=living_room_lux)
                 repository.save_snapshot(HomeAssistantSnapshotFromJSON(json.dumps(payload)))
@@ -88,13 +88,34 @@ class SnapshotContractTest(unittest.TestCase):
                 rows = db.execute("SELECT office_lux, living_room_lux FROM snapshots ORDER BY id")
                 self.assertEqual(rows.fetchall(), readings)
 
+    def test_last_snapshot_uses_capture_time_and_includes_the_age_limit(self):
+        # Chicago's fall-back hour repeats with two different offsets.
+        captured = datetime.fromisoformat("2026-11-01T01:00:00.000002-06:00")
+        max_age = timedelta(minutes=5)
+        snapshot = HomeAssistantSnapshotFromJSON(EXAMPLE)
+        latest = replace(snapshot, world_snapshot=replace(snapshot.world_snapshot, local_datetime=captured))
+        with temporary_database(), patch("data_repository.datetime", wraps=datetime) as clock:
+            clock.now.return_value = captured.astimezone(UTC) + max_age
+            self.assertIsNone(repository.get_last_snapshot(max_age))
+            repository.save_snapshot(latest)
+            for timestamp in (
+                datetime.fromisoformat("2026-11-01T01:59:59.999999-05:00"),
+                captured - timedelta(microseconds=1),
+                captured + timedelta(hours=1),
+            ):
+                repository.save_snapshot(replace(
+                    latest, world_snapshot=replace(latest.world_snapshot, local_datetime=timestamp),
+                    wiz_lights={}, wled_lights={},
+                ))
+            self.assertEqual(repository.get_last_snapshot(max_age), HistoricalSnapshot(captured, latest))
+            self.assertIsNone(repository.get_last_snapshot(max_age - timedelta(microseconds=1)))
+
     def test_cloud_coverage_migrates_and_persists(self):
         with temporary_database() as path:
-            WriteToDatabase(HomeAssistantSnapshotFromJSON(EXAMPLE))
+            repository.save_snapshot(HomeAssistantSnapshotFromJSON(EXAMPLE))
             with closing(sqlite3.connect(path)) as db, db:
                 db.execute("ALTER TABLE snapshots DROP COLUMN cloud_coverage")
                 db.execute("PRAGMA user_version = 2")
-            repository = DataRepository()
             for coverage in (0.0, None, 62.5):
                 self.coverage.return_value = coverage
                 repository.save_snapshot(HomeAssistantSnapshotFromJSON(EXAMPLE))

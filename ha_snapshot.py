@@ -4,6 +4,7 @@ from pathlib import Path
 
 from jsonschema import Draft202012Validator, ValidationError
 
+from datetime import datetime
 from local_state import LocalSnapshot
 from lights import WizLightSource, WLEDLightSource, WLEDLight, WIZLight
 from world_state import BuildWorldSnapshot, WorldSnapshot
@@ -20,6 +21,12 @@ class HomeAssistantSnapshot:
     local_snapshot: LocalSnapshot
     wiz_lights: dict[WizLightSource, WIZLight]
     wled_lights: dict[WLEDLightSource, WLEDLight]
+
+
+@dataclass(frozen=True)
+class HistoricalSnapshot:
+    recorded_at: datetime
+    data: HomeAssistantSnapshot
 
 
 # WLED's static pattern ignores the speed and intensity sliders.
@@ -40,7 +47,9 @@ def _wiz_light(light: dict) -> WIZLight:
         g_color=int(light["g_color"]) if rgbw else 0,
         b_color=int(light["b_color"]) if rgbw else 0,
         w_color=int(light["w_color"]) if rgbw else 0,
-        color_temp_kelvin=int(light["color_temp_kelvin"]) if mode == "color_temp" else 0,
+        color_temp_kelvin=int(light["color_temp_kelvin"])
+        if mode == "color_temp"
+        else 0,
         effect=light["effect"] if brightness else "",
     )
 
@@ -82,10 +91,12 @@ def HomeAssistantSnapshotFromJSON(json_data: str) -> HomeAssistantSnapshot:
         raise ValueError(f"{error.json_path}: {error.message}") from error
 
     wiz_lights = {
-        WizLightSource(name): _wiz_light(light) for name, light in data["wiz_lights"].items()
+        WizLightSource(name): _wiz_light(light)
+        for name, light in data["wiz_lights"].items()
     }
     wled_lights = {
-        WLEDLightSource(name): _wled_light(light) for name, light in data["wled_lights"].items()
+        WLEDLightSource(name): _wled_light(light)
+        for name, light in data["wled_lights"].items()
     }
     local = data["local_snapshot"]
     return HomeAssistantSnapshot(
