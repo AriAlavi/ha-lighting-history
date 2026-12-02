@@ -1,7 +1,7 @@
 from dataclasses import dataclass
 from enum import StrEnum
 
-from terms import curve, delta
+from Data.terms import curve, delta
 
 
 class WLEDLightSource(StrEnum):

@@ -7,7 +7,7 @@ from pathlib import Path
 import numpy as np
 
 
-MODEL_PATH = Path(__file__).with_name("model_state.npz")
+MODEL_PATH = Path(__file__).resolve().parents[1] / "model_state.npz"
 
 # Variance of the zero-mean prior on every weight (ridge strength = 1 / variance).
 # Much weaker priors (100+) made predictions worse than "no change" until the samples

@@ -5,13 +5,13 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Literal
 
-from ha_snapshot import HistoricalSnapshot, HomeAssistantSnapshot
-from lights import WIZLight, WLEDLight, WLEDLightSource, WizLightSource
-from local_state import LocalSnapshot
-from world_state import WorldSnapshot
+from Data.ha_snapshot import HistoricalSnapshot, HomeAssistantSnapshot
+from Data.lights import WIZLight, WLEDLight, WLEDLightSource, WizLightSource
+from Data.local_state import LocalSnapshot
+from Data.world_state import WorldSnapshot
 
 
-_DATABASE_PATH = Path(__file__).with_name("db.sqlite3")
+_DATABASE_PATH = Path(__file__).resolve().parents[1] / "db.sqlite3"
 _SCHEMA_VERSION = 5
 _TablePrefix = Literal["", "prediction_"]
 

@@ -1,9 +1,9 @@
 from pathlib import Path
 
-from data_repository import repository
-from features import DIFF, encode
-from ha_snapshot import HomeAssistantSnapshot
-from model import MODEL_PATH, RLSModel
+from Data.ha_snapshot import HomeAssistantSnapshot
+from Model.features import DIFF, encode
+from Model.model import MODEL_PATH, RLSModel
+from Technical.data_repository import repository
 
 
 def predict_lux(

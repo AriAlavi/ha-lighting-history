@@ -1,6 +1,6 @@
 from dataclasses import dataclass
 
-from terms import delta
+from Data.terms import delta
 
 
 # Sensor readings are consequences of a state change, so they are never diffed as inputs.

@@ -5,25 +5,27 @@ from contextlib import closing, contextmanager
 from copy import deepcopy
 from dataclasses import asdict, replace
 from datetime import UTC, datetime, timedelta
+from importlib.resources import files
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
-from data_repository import repository
-from ha_snapshot import HistoricalSnapshot, HomeAssistantSnapshotFromJSON
-from lights import WIZLight, WLEDLight, WLEDLightSource, WizLightSource
-from local_state import LocalSnapshot
-from world_state import WorldSnapshot
+from API.ha_snapshot import HomeAssistantSnapshotFromJSON
+from Data.ha_snapshot import HistoricalSnapshot
+from Data.lights import WIZLight, WLEDLight, WLEDLightSource, WizLightSource
+from Data.local_state import LocalSnapshot
+from Data.world_state import WorldSnapshot
+from Technical.data_repository import repository
 
 
-EXAMPLE = Path(__file__).with_name("ha_snapshot.example.json").read_text(encoding="utf-8")
+EXAMPLE = (files("API") / "ha_snapshot.example.json").read_text(encoding="utf-8")
 
 
 @contextmanager
 def temporary_database():
     with TemporaryDirectory() as directory:
         path = Path(directory) / "history.sqlite3"
-        with patch("data_repository._DATABASE_PATH", path):
+        with patch("Technical.data_repository._DATABASE_PATH", path):
             yield path
 
 
@@ -36,7 +38,7 @@ def remove_prediction_tables(db):
 
 class SnapshotContractTest(unittest.TestCase):
     def setUp(self):
-        gateway = patch("world_state.CloudCoverageGateway.get_cloud_coverage", return_value=62.0)
+        gateway = patch("Technical.cloud_coverage_gateway.CloudCoverageGateway.get_cloud_coverage", return_value=62.0)
         self.coverage = gateway.start()
         self.addCleanup(gateway.stop)
 
@@ -101,7 +103,7 @@ class SnapshotContractTest(unittest.TestCase):
         max_age = timedelta(minutes=5)
         snapshot = HomeAssistantSnapshotFromJSON(EXAMPLE)
         latest = replace(snapshot, world_snapshot=replace(snapshot.world_snapshot, local_datetime=captured))
-        with temporary_database(), patch("data_repository.datetime", wraps=datetime) as clock:
+        with temporary_database(), patch("Technical.data_repository.datetime", wraps=datetime) as clock:
             clock.now.return_value = captured.astimezone(UTC) + max_age
             self.assertIsNone(repository.get_last_snapshot(max_age))
             repository.save_snapshot(latest)
@@ -179,7 +181,7 @@ class SnapshotContractTest(unittest.TestCase):
                 self.assertEqual(rows, [(42, captured_at, 95.5, captured_at, 62.0, None, 200, 175)])
                 self.assertEqual(db.execute("PRAGMA foreign_key_check").fetchall(), [])
 
-    @patch("ha_snapshot.BuildWorldSnapshot")
+    @patch("API.ha_snapshot.BuildWorldSnapshot")
     def test_every_example_key_is_required(self, build_world):
         payload = json.loads(EXAMPLE)
 

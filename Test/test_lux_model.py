@@ -3,25 +3,27 @@ import unittest
 from contextlib import closing
 from dataclasses import replace
 from datetime import timedelta
+from importlib.resources import files
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 import numpy as np
 
-from evaluate import Evaluate, predict_lux
-from ha_snapshot import HomeAssistantSnapshot, HomeAssistantSnapshotFromJSON
-from lights import WLEDLightSource
-from model import PRIOR_VARIANCE, RLSModel
-from train import TrainModel
+from API.ha_snapshot import HomeAssistantSnapshotFromJSON
+from Data.ha_snapshot import HomeAssistantSnapshot
+from Data.lights import WLEDLightSource
+from Model.evaluate import Evaluate, predict_lux
+from Model.model import PRIOR_VARIANCE, RLSModel
+from Model.train import TrainModel
 
 
-EXAMPLE = Path(__file__).with_name("ha_snapshot.example.json").read_text(encoding="utf-8")
+EXAMPLE = (files("API") / "ha_snapshot.example.json").read_text(encoding="utf-8")
 COUCH = WLEDLightSource.COUCH
 
 
 def example_snapshot() -> HomeAssistantSnapshot:
-    with patch("world_state.CloudCoverageGateway.get_cloud_coverage", return_value=62.0):
+    with patch("Technical.cloud_coverage_gateway.CloudCoverageGateway.get_cloud_coverage", return_value=62.0):
         return HomeAssistantSnapshotFromJSON(EXAMPLE)
 
 
@@ -86,7 +88,7 @@ class TrainEvaluateTest(unittest.TestCase):
         self.addCleanup(directory.cleanup)
         self.path = Path(directory.name) / "model.npz"
         self.database = Path(directory.name) / "history.sqlite3"
-        database_path = patch("data_repository._DATABASE_PATH", self.database)
+        database_path = patch("Technical.data_repository._DATABASE_PATH", self.database)
         database_path.start()
         self.addCleanup(database_path.stop)
 

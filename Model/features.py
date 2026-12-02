@@ -1,6 +1,6 @@
 """Turn a starting snapshot and a diff into the named inputs of the lux model."""
 
-from ha_snapshot import HomeAssistantSnapshot, SnapshotDiff
+from Data.ha_snapshot import HomeAssistantSnapshot, SnapshotDiff
 
 
 BASE = "base:"
