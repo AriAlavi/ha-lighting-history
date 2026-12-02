@@ -1,4 +1,6 @@
+import sqlite3
 import unittest
+from contextlib import closing
 from dataclasses import replace
 from datetime import timedelta
 from pathlib import Path
@@ -7,7 +9,7 @@ from unittest.mock import patch
 
 import numpy as np
 
-from evaluate import Evaluate
+from evaluate import Evaluate, predict_lux
 from ha_snapshot import HomeAssistantSnapshot, HomeAssistantSnapshotFromJSON
 from lights import WLEDLightSource
 from model import PRIOR_VARIANCE, RLSModel
@@ -83,6 +85,34 @@ class TrainEvaluateTest(unittest.TestCase):
         directory = TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         self.path = Path(directory.name) / "model.npz"
+        self.database = Path(directory.name) / "history.sqlite3"
+        database_path = patch("data_repository._DATABASE_PATH", self.database)
+        database_path.start()
+        self.addCleanup(database_path.stop)
+
+    def test_each_evaluation_records_inputs_and_result_in_prediction_history(self):
+        current = example_snapshot()
+        desired = later(with_couch(current, brightness=255), 5, living_room_lux=120.0)
+        TrainModel(current, desired, self.path)
+        predictions = [
+            Evaluate(current, desired, self.path),
+            predict_lux(RLSModel(), current, desired),
+        ]
+        self.assertNotEqual(*predictions)
+        with closing(sqlite3.connect(self.database)) as db:
+            rows = db.execute(
+                """SELECT current_light.brightness, desired_light.brightness,
+                          p.predicted_living_room_lux
+                   FROM predictions AS p
+                   JOIN prediction_wled_lights AS current_light
+                     ON current_light.snapshot_id = p.current_snapshot_id
+                   JOIN prediction_wled_lights AS desired_light
+                     ON desired_light.snapshot_id = p.desired_snapshot_id
+                   WHERE current_light.source = 'Couch' AND desired_light.source = 'Couch'
+                   ORDER BY p.id"""
+            ).fetchall()
+            self.assertEqual(rows, [(64, 255, lux) for lux in predictions])
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM snapshots").fetchone()[0], 0)
 
     def test_gap_over_fifteen_minutes_does_not_train(self):
         before = example_snapshot()

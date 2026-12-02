@@ -1,7 +1,9 @@
+import json
 import sqlite3
-from contextlib import closing
+from contextlib import closing, contextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import Literal
 
 from ha_snapshot import HistoricalSnapshot, HomeAssistantSnapshot
 from lights import WIZLight, WLEDLight, WLEDLightSource, WizLightSource
@@ -10,6 +12,8 @@ from world_state import WorldSnapshot
 
 
 _DATABASE_PATH = Path(__file__).with_name("db.sqlite3")
+_SCHEMA_VERSION = 5
+_TablePrefix = Literal["", "prediction_"]
 
 
 def _utc_time(stored_time: str) -> str:
@@ -19,17 +23,41 @@ def _utc_time(stored_time: str) -> str:
 
 def _migrate(db: sqlite3.Connection) -> None:
     version = db.execute("PRAGMA user_version").fetchone()[0]
-    if version == 3:
+    if version == _SCHEMA_VERSION:
         return
-    if version == 2:
+    if version == 0:
+        _create_snapshot_tables(db, "")
+    elif version == 2:
         db.execute("ALTER TABLE snapshots ADD COLUMN cloud_coverage REAL")
-        db.execute("PRAGMA user_version = 3")
-        return
-    if version != 0:
+    elif version == 4:
+        db.execute("ALTER TABLE predictions RENAME TO predictions_v4")
+    elif version != 3:
         raise ValueError(f"Unsupported lighting database schema version {version}")
 
+    _create_snapshot_tables(db, "prediction_")
     db.execute("""
-        CREATE TABLE snapshots (
+        CREATE TABLE predictions (
+            id INTEGER PRIMARY KEY,
+            evaluated_at TEXT NOT NULL,
+            current_snapshot_id INTEGER NOT NULL REFERENCES prediction_snapshots(id),
+            desired_snapshot_id INTEGER NOT NULL REFERENCES prediction_snapshots(id),
+            predicted_living_room_lux REAL NOT NULL
+        )
+    """)
+    if version == 4:
+        for row_id, evaluated_at, current, desired, lux in db.execute(
+            """SELECT id, evaluated_at, current_state, desired_state, predicted_living_room_lux
+               FROM predictions_v4"""
+        ):
+            _insert_prediction(db, _decode_v4_snapshot(current), _decode_v4_snapshot(desired),
+                               lux, evaluated_at, row_id)
+        db.execute("DROP TABLE predictions_v4")
+    db.execute(f"PRAGMA user_version = {_SCHEMA_VERSION}")
+
+
+def _create_snapshot_tables(db: sqlite3.Connection, prefix: _TablePrefix) -> None:
+    db.execute(f"""
+        CREATE TABLE {prefix}snapshots (
             id INTEGER PRIMARY KEY,
             local_datetime TEXT NOT NULL,
             sun_elevation REAL NOT NULL,
@@ -41,9 +69,9 @@ def _migrate(db: sqlite3.Connection) -> None:
             cloud_coverage REAL
         )
     """)
-    db.execute("""
-        CREATE TABLE wiz_lights (
-            snapshot_id INTEGER NOT NULL REFERENCES snapshots(id),
+    db.execute(f"""
+        CREATE TABLE {prefix}wiz_lights (
+            snapshot_id INTEGER NOT NULL REFERENCES {prefix}snapshots(id),
             source TEXT NOT NULL,
             enabled INTEGER NOT NULL,
             brightness INTEGER NOT NULL,
@@ -57,9 +85,9 @@ def _migrate(db: sqlite3.Connection) -> None:
             PRIMARY KEY (snapshot_id, source)
         )
     """)
-    db.execute("""
-        CREATE TABLE wled_lights (
-            snapshot_id INTEGER NOT NULL REFERENCES snapshots(id),
+    db.execute(f"""
+        CREATE TABLE {prefix}wled_lights (
+            snapshot_id INTEGER NOT NULL REFERENCES {prefix}snapshots(id),
             source TEXT NOT NULL,
             enabled INTEGER NOT NULL,
             brightness INTEGER NOT NULL,
@@ -73,59 +101,106 @@ def _migrate(db: sqlite3.Connection) -> None:
             PRIMARY KEY (snapshot_id, source)
         )
     """)
-    db.execute("PRAGMA user_version = 3")
+
+
+@contextmanager
+def _write_transaction():
+    with closing(sqlite3.connect(_DATABASE_PATH)) as db, db:
+        db.execute("PRAGMA foreign_keys = ON")
+        # Acquire the write lock before checking the schema on concurrent first writes.
+        db.execute("BEGIN IMMEDIATE")
+        _migrate(db)
+        yield db
+
+
+def _decode_v4_snapshot(payload: str) -> HomeAssistantSnapshot:
+    data = json.loads(payload)
+    world = data["world_snapshot"]
+    world["local_datetime"] = datetime.fromisoformat(world["local_datetime"])
+    return HomeAssistantSnapshot(
+        world_snapshot=WorldSnapshot(**world),
+        local_snapshot=LocalSnapshot(**data["local_snapshot"]),
+        wiz_lights={WizLightSource(k): WIZLight(**v) for k, v in data["wiz_lights"].items()},
+        wled_lights={WLEDLightSource(k): WLEDLight(**v) for k, v in data["wled_lights"].items()},
+    )
+
+
+def _insert_prediction(
+    db: sqlite3.Connection, current: HomeAssistantSnapshot, desired: HomeAssistantSnapshot,
+    lux: float, evaluated_at: str, prediction_id: int | None = None,
+) -> None:
+    current_id = _insert_snapshot(db, current, "prediction_")
+    desired_id = _insert_snapshot(db, desired, "prediction_")
+    db.execute(
+        """INSERT INTO predictions
+           (id, evaluated_at, current_snapshot_id, desired_snapshot_id, predicted_living_room_lux)
+           VALUES (?, ?, ?, ?, ?)""",
+        (prediction_id, evaluated_at, current_id, desired_id, lux),
+    )
+
+
+def _insert_snapshot(
+    db: sqlite3.Connection, snapshot: HomeAssistantSnapshot, prefix: _TablePrefix,
+) -> int:
+    world = snapshot.world_snapshot
+    local = snapshot.local_snapshot
+    snapshot_id = db.execute(
+        f"""INSERT INTO {prefix}snapshots
+           (local_datetime, sun_elevation, sun_azimuth, apartment_sunlight, projector_on,
+            office_lux, living_room_lux, cloud_coverage)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+        (world.local_datetime.isoformat(), world.sun_elevation, world.sun_azimuth,
+         local.apartment_sunlight, local.projector_on, local.office_lux, local.living_room_lux,
+         world.cloud_coverage),
+    ).lastrowid
+    db.executemany(
+        f"""INSERT INTO {prefix}wiz_lights
+           (snapshot_id, source, enabled, brightness, color_mode, r_color, g_color,
+            b_color, w_color, color_temp_kelvin, effect)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+        (
+            (snapshot_id, source.value, light.enabled, light.brighttness, light.color_mode,
+             light.r_color, light.g_color, light.b_color, light.w_color,
+             light.color_temp_kelvin, light.effect)
+            for source, light in snapshot.wiz_lights.items()
+        ),
+    )
+    db.executemany(
+        f"""INSERT INTO {prefix}wled_lights
+           (snapshot_id, source, enabled, brightness, pattern, speed, intensity,
+            r_color, g_color, b_color, w_color)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+        (
+            (snapshot_id, source.value, light.enabled, light.brightness, light.pattern,
+             light.speed, light.intensity, light.r_color, light.g_color,
+             light.b_color, light.w_color)
+            for source, light in snapshot.wled_lights.items()
+        ),
+    )
+    return snapshot_id
 
 
 class DataRepository:
-    """Store complete lighting snapshots in the history database."""
+    """Store lighting observations and local model predictions in the history database."""
+
+    def save_prediction(
+        self, current_state: HomeAssistantSnapshot, desired_state: HomeAssistantSnapshot,
+        predicted_living_room_lux: float,
+    ) -> None:
+        """Append one evaluation and both input states to prediction history."""
+        with _write_transaction() as db:
+            _insert_prediction(db, current_state, desired_state, predicted_living_room_lux,
+                               datetime.now(UTC).isoformat())
 
     def save_snapshot(self, snapshot: HomeAssistantSnapshot) -> None:
         """Append a snapshot and its lights in one transaction."""
-        world = snapshot.world_snapshot
-        local = snapshot.local_snapshot
-        with closing(sqlite3.connect(_DATABASE_PATH)) as db, db:
-            db.execute("PRAGMA foreign_keys = ON")
-            # Acquire the write lock before checking the schema on concurrent first writes.
-            db.execute("BEGIN IMMEDIATE")
-            _migrate(db)
-            snapshot_id = db.execute(
-                """INSERT INTO snapshots
-                   (local_datetime, sun_elevation, sun_azimuth, apartment_sunlight, projector_on,
-                    office_lux, living_room_lux, cloud_coverage)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
-                (world.local_datetime.isoformat(), world.sun_elevation, world.sun_azimuth,
-                 local.apartment_sunlight, local.projector_on, local.office_lux, local.living_room_lux,
-                 world.cloud_coverage),
-            ).lastrowid
-            db.executemany(
-                """INSERT INTO wiz_lights
-                   (snapshot_id, source, enabled, brightness, color_mode, r_color, g_color,
-                    b_color, w_color, color_temp_kelvin, effect)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-                (
-                    (snapshot_id, source.value, light.enabled, light.brighttness, light.color_mode,
-                     light.r_color, light.g_color, light.b_color, light.w_color,
-                     light.color_temp_kelvin, light.effect)
-                    for source, light in snapshot.wiz_lights.items()
-                ),
-            )
-            db.executemany(
-                """INSERT INTO wled_lights
-                   (snapshot_id, source, enabled, brightness, pattern, speed, intensity,
-                    r_color, g_color, b_color, w_color)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-                (
-                    (snapshot_id, source.value, light.enabled, light.brightness, light.pattern,
-                     light.speed, light.intensity, light.r_color, light.g_color,
-                     light.b_color, light.w_color)
-                    for source, light in snapshot.wled_lights.items()
-                ),
-            )
+        with _write_transaction() as db:
+            _insert_snapshot(db, snapshot, "")
 
     def get_last_snapshot(self, max_age: timedelta) -> HistoricalSnapshot | None:
         """Return the latest snapshot captured within the past max_age, inclusive."""
         with closing(sqlite3.connect(_DATABASE_PATH)) as db, db:
-            if db.execute("PRAGMA user_version").fetchone()[0] != 3:
+            if db.execute("PRAGMA user_version").fetchone()[0] != _SCHEMA_VERSION:
                 db.execute("BEGIN IMMEDIATE")
                 _migrate(db)
             else:

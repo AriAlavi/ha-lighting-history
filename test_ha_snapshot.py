@@ -3,7 +3,7 @@ import sqlite3
 import unittest
 from contextlib import closing, contextmanager
 from copy import deepcopy
-from dataclasses import replace
+from dataclasses import asdict, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -25,6 +25,13 @@ def temporary_database():
         path = Path(directory) / "history.sqlite3"
         with patch("data_repository._DATABASE_PATH", path):
             yield path
+
+
+def remove_prediction_tables(db):
+    db.execute("DROP TABLE predictions")
+    db.execute("DROP TABLE prediction_wiz_lights")
+    db.execute("DROP TABLE prediction_wled_lights")
+    db.execute("DROP TABLE prediction_snapshots")
 
 
 class SnapshotContractTest(unittest.TestCase):
@@ -114,6 +121,7 @@ class SnapshotContractTest(unittest.TestCase):
         with temporary_database() as path:
             repository.save_snapshot(HomeAssistantSnapshotFromJSON(EXAMPLE))
             with closing(sqlite3.connect(path)) as db, db:
+                remove_prediction_tables(db)
                 db.execute("ALTER TABLE snapshots DROP COLUMN cloud_coverage")
                 db.execute("PRAGMA user_version = 2")
             for coverage in (0.0, None, 62.5):
@@ -122,6 +130,54 @@ class SnapshotContractTest(unittest.TestCase):
             with closing(sqlite3.connect(path)) as db:
                 rows = db.execute("SELECT cloud_coverage FROM snapshots ORDER BY id")
                 self.assertEqual(rows.fetchall(), [(None,), (0.0,), (None,), (62.5,)])
+
+    def test_first_prediction_upgrades_existing_snapshot_history(self):
+        snapshot = HomeAssistantSnapshotFromJSON(EXAMPLE)
+        with temporary_database() as path:
+            repository.save_snapshot(snapshot)
+            with closing(sqlite3.connect(path)) as db, db:
+                remove_prediction_tables(db)
+                db.execute("PRAGMA user_version = 3")
+            repository.save_prediction(snapshot, snapshot, 75.0)
+            self.assertEqual(repository.get_last_snapshot(timedelta(minutes=5)).data, snapshot)
+            with closing(sqlite3.connect(path)) as db:
+                self.assertEqual(db.execute("SELECT predicted_living_room_lux FROM predictions").fetchall(),
+                                 [(75.0,)])
+
+    def test_json_predictions_migrate_to_relational_rows(self):
+        snapshot = HomeAssistantSnapshotFromJSON(EXAMPLE)
+        current = asdict(snapshot)
+        captured_at = snapshot.world_snapshot.local_datetime.isoformat()
+        current["world_snapshot"]["local_datetime"] = captured_at
+        desired = deepcopy(current)
+        desired["world_snapshot"]["cloud_coverage"] = None
+        desired["wiz_lights"]["Kitchen 1"]["brighttness"] = 175
+        with temporary_database() as path:
+            repository.save_snapshot(snapshot)
+            with closing(sqlite3.connect(path)) as db, db:
+                remove_prediction_tables(db)
+                db.execute("""CREATE TABLE predictions (
+                    id INTEGER PRIMARY KEY, evaluated_at TEXT NOT NULL, current_state TEXT NOT NULL,
+                    desired_state TEXT NOT NULL, predicted_living_room_lux REAL NOT NULL)""")
+                db.execute("INSERT INTO predictions VALUES (42, ?, ?, ?, 95.5)",
+                           (captured_at, json.dumps(current), json.dumps(desired)))
+                db.execute("PRAGMA user_version = 4")
+
+            self.assertEqual(repository.get_last_snapshot(timedelta(minutes=5)).data, snapshot)
+            with closing(sqlite3.connect(path)) as db:
+                rows = db.execute("""
+                    SELECT p.id, p.evaluated_at, p.predicted_living_room_lux,
+                           c.local_datetime, c.cloud_coverage, d.cloud_coverage,
+                           first_light.brightness, second_light.brightness
+                    FROM predictions p
+                    JOIN prediction_snapshots c ON c.id = p.current_snapshot_id
+                    JOIN prediction_snapshots d ON d.id = p.desired_snapshot_id
+                    JOIN prediction_wiz_lights first_light ON first_light.snapshot_id = c.id
+                    JOIN prediction_wiz_lights second_light ON second_light.snapshot_id = d.id
+                    WHERE first_light.source = 'Kitchen 1' AND second_light.source = 'Kitchen 1'
+                """).fetchall()
+                self.assertEqual(rows, [(42, captured_at, 95.5, captured_at, 62.0, None, 200, 175)])
+                self.assertEqual(db.execute("PRAGMA foreign_key_check").fetchall(), [])
 
     @patch("ha_snapshot.BuildWorldSnapshot")
     def test_every_example_key_is_required(self, build_world):

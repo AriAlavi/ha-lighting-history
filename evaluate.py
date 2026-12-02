@@ -1,5 +1,6 @@
 from pathlib import Path
 
+from data_repository import repository
 from features import DIFF, encode
 from ha_snapshot import HomeAssistantSnapshot
 from model import MODEL_PATH, RLSModel
@@ -8,7 +9,7 @@ from model import MODEL_PATH, RLSModel
 def predict_lux(
     model: RLSModel, current_state: HomeAssistantSnapshot, desired_state: HomeAssistantSnapshot
 ) -> float:
-    """Estimate living room lux after switching from `current_state` to `desired_state`.
+    """Estimate and record living room lux for a switch from `current_state` to `desired_state`.
 
     Only the change contributes: the starting-state weights describe drift between
     snapshots, not the switch, so an unchanged state predicts the current lux.
@@ -18,7 +19,9 @@ def predict_lux(
     change = model.predict(
         {name: value for name, value in features.items() if name.startswith(DIFF)}
     )
-    return max(0.0, current_state.local_snapshot.living_room_lux + change)
+    predicted_lux = max(0.0, current_state.local_snapshot.living_room_lux + change)
+    repository.save_prediction(current_state, desired_state, predicted_lux)
+    return predicted_lux
 
 
 def Evaluate(
