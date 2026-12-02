@@ -1,12 +1,13 @@
 import json
 import sqlite3
 import unittest
-from contextlib import closing
+from contextlib import closing, contextmanager
 from copy import deepcopy
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
+from data_repository import DataRepository
 from ha_snapshot import HomeAssistantSnapshotFromJSON
 from lights import WIZLight, WLEDLight, WLEDLightSource, WizLightSource
 from local_state import LocalSnapshot
@@ -15,6 +16,14 @@ from wrtier import WriteToDatabase
 
 
 EXAMPLE = Path(__file__).with_name("ha_snapshot.example.json").read_text(encoding="utf-8")
+
+
+@contextmanager
+def temporary_database():
+    with TemporaryDirectory() as directory:
+        path = Path(directory) / "history.sqlite3"
+        with patch("data_repository._DATABASE_PATH", path):
+            yield path
 
 
 class SnapshotContractTest(unittest.TestCase):
@@ -70,25 +79,25 @@ class SnapshotContractTest(unittest.TestCase):
     def test_lux_readings_are_saved_with_each_snapshot(self):
         payload = json.loads(EXAMPLE)
         readings = [(0, 12.75), (83.5, 0)]
-        with TemporaryDirectory() as directory:
-            path = Path(directory) / "history.sqlite3"
+        with temporary_database() as path:
+            repository = DataRepository()
             for office_lux, living_room_lux in readings:
                 payload["local_snapshot"].update(office_lux=office_lux, living_room_lux=living_room_lux)
-                WriteToDatabase(HomeAssistantSnapshotFromJSON(json.dumps(payload)), path)
+                repository.save_snapshot(HomeAssistantSnapshotFromJSON(json.dumps(payload)))
             with closing(sqlite3.connect(path)) as db:
                 rows = db.execute("SELECT office_lux, living_room_lux FROM snapshots ORDER BY id")
                 self.assertEqual(rows.fetchall(), readings)
 
     def test_cloud_coverage_migrates_and_persists(self):
-        with TemporaryDirectory() as directory:
-            path = Path(directory) / "history.sqlite3"
-            WriteToDatabase(HomeAssistantSnapshotFromJSON(EXAMPLE), path)
+        with temporary_database() as path:
+            WriteToDatabase(HomeAssistantSnapshotFromJSON(EXAMPLE))
             with closing(sqlite3.connect(path)) as db, db:
                 db.execute("ALTER TABLE snapshots DROP COLUMN cloud_coverage")
                 db.execute("PRAGMA user_version = 2")
+            repository = DataRepository()
             for coverage in (0.0, None, 62.5):
                 self.coverage.return_value = coverage
-                WriteToDatabase(HomeAssistantSnapshotFromJSON(EXAMPLE), path)
+                repository.save_snapshot(HomeAssistantSnapshotFromJSON(EXAMPLE))
             with closing(sqlite3.connect(path)) as db:
                 rows = db.execute("SELECT cloud_coverage FROM snapshots ORDER BY id")
                 self.assertEqual(rows.fetchall(), [(None,), (0.0,), (None,), (62.5,)])
