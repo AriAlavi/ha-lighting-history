@@ -61,6 +61,8 @@ cover/
 local_settings.py
 db.sqlite3
 db.sqlite3-journal
+model_state.npz
+model_state.npz.tmp
 
 # Flask stuff:
 instance/
