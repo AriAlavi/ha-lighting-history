@@ -1,15 +1,16 @@
+import json
 import sqlite3
 import unittest
 from contextlib import closing
 from dataclasses import replace
 from datetime import timedelta
-from importlib.resources import files
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 import numpy as np
 
+from API.contract import CONTRACT
 from API.ha_snapshot import HomeAssistantSnapshotFromJSON
 from Data.ha_snapshot import HomeAssistantSnapshot
 from Data.lights import WLEDLightSource
@@ -18,7 +19,7 @@ from Model.model import PRIOR_VARIANCE, RLSModel
 from Model.train import TrainModel
 
 
-EXAMPLE = (files("API") / "ha_snapshot.example.json").read_text(encoding="utf-8")
+EXAMPLE = json.dumps(CONTRACT["examples"][0]["state"])
 COUCH = WLEDLightSource.COUCH
 
 
@@ -123,6 +124,13 @@ class TrainEvaluateTest(unittest.TestCase):
         self.assertFalse(self.path.exists())
         self.assertTrue(TrainModel(before, later(before, 15), self.path))
         self.assertEqual(RLSModel.load(self.path).updates, 1)
+
+    def test_nonfinite_estimate_is_rejected_before_recording_a_prediction(self):
+        snapshot = example_snapshot()
+        with patch.object(RLSModel, "predict", return_value=float("inf")):
+            with self.assertRaisesRegex(ValueError, "non-finite"):
+                predict_lux(RLSModel(), snapshot, snapshot)
+        self.assertFalse(self.database.exists())
 
     def test_same_pair_trains_only_once(self):
         before = example_snapshot()

@@ -1,3 +1,4 @@
+from math import isfinite
 from pathlib import Path
 
 from Data.ha_snapshot import HomeAssistantSnapshot
@@ -19,7 +20,10 @@ def predict_lux(
     change = model.predict(
         {name: value for name, value in features.items() if name.startswith(DIFF)}
     )
-    predicted_lux = max(0.0, current_state.local_snapshot.living_room_lux + change)
+    estimate = current_state.local_snapshot.living_room_lux + change
+    if not isfinite(estimate):
+        raise ValueError("Model produced a non-finite lux estimate")
+    predicted_lux = max(0.0, estimate)
     repository.save_prediction(current_state, desired_state, predicted_lux)
     return predicted_lux
 

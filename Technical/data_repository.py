@@ -197,8 +197,8 @@ class DataRepository:
         with _write_transaction() as db:
             _insert_snapshot(db, snapshot, "")
 
-    def get_last_snapshot(self, max_age: timedelta) -> HistoricalSnapshot | None:
-        """Return the latest snapshot captured within the past max_age, inclusive."""
+    def get_last_snapshot(self, max_age: timedelta | None = None) -> HistoricalSnapshot | None:
+        """Return the latest observation as of now, optionally limiting its age."""
         with closing(sqlite3.connect(_DATABASE_PATH)) as db, db:
             if db.execute("PRAGMA user_version").fetchone()[0] != _SCHEMA_VERSION:
                 db.execute("BEGIN IMMEDIATE")
@@ -217,7 +217,7 @@ class DataRepository:
             if row is None:
                 return None
             recorded_at = datetime.fromisoformat(row["local_datetime"])
-            if now - recorded_at > max_age:
+            if max_age is not None and now - recorded_at > max_age:
                 return None
 
             snapshot_id = row["id"]

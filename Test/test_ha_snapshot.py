@@ -5,11 +5,11 @@ from contextlib import closing, contextmanager
 from copy import deepcopy
 from dataclasses import asdict, replace
 from datetime import UTC, datetime, timedelta
-from importlib.resources import files
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
+from API.contract import CONTRACT
 from API.ha_snapshot import HomeAssistantSnapshotFromJSON
 from Data.ha_snapshot import HistoricalSnapshot
 from Data.lights import WIZLight, WLEDLight, WLEDLightSource, WizLightSource
@@ -18,7 +18,7 @@ from Data.world_state import WorldSnapshot
 from Technical.data_repository import repository
 
 
-EXAMPLE = (files("API") / "ha_snapshot.example.json").read_text(encoding="utf-8")
+EXAMPLE = json.dumps(CONTRACT["examples"][0]["state"])
 
 
 @contextmanager

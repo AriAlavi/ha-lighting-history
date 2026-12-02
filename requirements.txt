@@ -1,5 +1,6 @@
 astral>=3.2,<4
 certifi
+filelock>=3,<4
 jsonschema>=4.18,<5
 numpy
 tzdata

@@ -1,17 +1,15 @@
 import json
-from pathlib import Path
 
-from jsonschema import Draft202012Validator, ValidationError
+from jsonschema import ValidationError
 
+from API.contract import validator_for
 from Data.ha_snapshot import HomeAssistantSnapshot
 from Data.lights import WIZLight, WLEDLight, WLEDLightSource, WizLightSource
 from Data.local_state import LocalSnapshot
 from Technical.world_state import BuildWorldSnapshot
 
 
-_CONTRACT = Draft202012Validator(
-    json.loads(Path(__file__).with_suffix(".schema.json").read_text(encoding="utf-8"))
-)
+_CONTRACT = validator_for("observedState")
 
 
 # WLED's static pattern ignores the speed and intensity sliders.
@@ -59,7 +57,7 @@ def _wled_light(light: dict) -> WLEDLight:
 
 
 def HomeAssistantSnapshotFromJSON(json_data: str) -> HomeAssistantSnapshot:
-    """Parse ha_snapshot.schema.json input and capture the world state locally.
+    """Parse an observed state from the API contract and capture the world state locally.
 
     Light fields left over from an earlier state are zeroed so that equal light
     output always parses to equal values: everything except `enabled` and the WiZ
@@ -75,6 +73,11 @@ def HomeAssistantSnapshotFromJSON(json_data: str) -> HomeAssistantSnapshot:
     except ValidationError as error:
         raise ValueError(f"{error.json_path}: {error.message}") from error
 
+    return build_snapshot(data)
+
+
+def build_snapshot(data: dict) -> HomeAssistantSnapshot:
+    """Capture a validated state with both local sensor readings populated."""
     wiz_lights = {
         WizLightSource(name): _wiz_light(light)
         for name, light in data["wiz_lights"].items()

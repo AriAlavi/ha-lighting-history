@@ -1,0 +1,200 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Lighting history script API",
+  "description": "Run python lighting.py. Send one UTF-8 JSON request on stdin and close stdin. The script writes one JSON response followed by a newline on stdout. Diagnostics go to stderr. Validate stdin against #/$defs/request and stdout against #/$defs/response.",
+  "oneOf": [
+    { "$ref": "#/$defs/request" },
+    { "$ref": "#/$defs/response" }
+  ],
+  "$defs": {
+    "request": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["operation", "state"],
+      "properties": {
+        "operation": { "enum": ["add_training_data", "evaluate"] },
+        "state": { "type": "object" }
+      },
+      "if": { "properties": { "operation": { "const": "evaluate" } } },
+      "then": {
+        "description": "Evaluate the desired state against the latest observation of any age. Store both states and the estimate in prediction history and return estimated_living_room_lux. An untrained model returns the observed living-room lux.",
+        "properties": { "state": { "$ref": "#/$defs/desiredState" } }
+      },
+      "else": {
+        "description": "Read the last observation, save the supplied observation, then train on the pair. Return trained to indicate whether the model was updated. The first observation and pairs more than 15 minutes apart are saved with trained set to false.",
+        "properties": { "state": { "$ref": "#/$defs/observedState" } }
+      }
+    },
+    "response": {
+      "oneOf": [
+        {
+          "description": "add_training_data succeeded. Exit code 0.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["trained"],
+          "properties": { "trained": { "type": "boolean" } },
+          "examples": [{ "trained": true }, { "trained": false }]
+        },
+        {
+          "description": "evaluate succeeded. Exit code 0.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["estimated_living_room_lux"],
+          "properties": { "estimated_living_room_lux": { "$ref": "#/$defs/lux" } },
+          "examples": [{ "estimated_living_room_lux": 75.0 }]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["error", "message"],
+          "properties": {
+            "error": {
+              "oneOf": [
+                { "const": "invalid_request", "description": "Exit code 2. Input failed JSON parsing or schema validation before any state was written." },
+                { "const": "no_current_state", "description": "Exit code 1. Evaluation needs a saved observation." },
+                { "const": "training_failed", "description": "Exit code 1. The observation was saved, but the model update failed." },
+                { "const": "internal_error", "description": "Exit code 1. The operation failed. See stderr for diagnostics." }
+              ]
+            },
+            "message": { "type": "string" }
+          },
+          "examples": [{ "error": "no_current_state", "message": "Add an observation before evaluating." }]
+        }
+      ]
+    },
+    "observedState": {
+      "description": "Supply measured office and living-room lux along with all settings.",
+      "$ref": "#/$defs/desiredState",
+      "properties": { "local_snapshot": { "required": ["office_lux", "living_room_lux"] } }
+    },
+    "desiredState": {
+      "description": "Supply local settings and every named light. Chicago time, solar angles, and available cloud cover are captured when processing the state. For evaluation, omitted lux readings are copied from the latest observation for prediction history. Desired lux readings do not influence the estimate.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["local_snapshot", "wiz_lights", "wled_lights"],
+      "properties": {
+        "local_snapshot": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["apartment_sunlight", "projector_on"],
+          "properties": {
+            "apartment_sunlight": { "type": "boolean" },
+            "projector_on": { "type": "boolean" },
+            "office_lux": { "$ref": "#/$defs/lux" },
+            "living_room_lux": { "$ref": "#/$defs/lux" }
+          }
+        },
+        "wiz_lights": {
+          "type": "object",
+          "propertyNames": { "enum": ["Kitchen 1", "Kitchen 2"] },
+          "required": ["Kitchen 1", "Kitchen 2"],
+          "additionalProperties": { "$ref": "#/$defs/wizLight" }
+        },
+        "wled_lights": {
+          "type": "object",
+          "propertyNames": { "enum": ["Office", "SUS", "Bar", "Couch", "Upper Cabinet", "Lower Cabinet"] },
+          "required": ["Office", "SUS", "Bar", "Couch", "Upper Cabinet", "Lower Cabinet"],
+          "additionalProperties": { "$ref": "#/$defs/wledLight" }
+        }
+      }
+    },
+    "lux": { "type": "number", "minimum": 0, "maximum": 1.7976931348623157e308 },
+    "byte": { "type": "integer", "minimum": 0, "maximum": 255 },
+    "percent": { "type": "integer", "minimum": 0, "maximum": 100 },
+    "wizLight": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["enabled", "brightness", "color_mode", "r_color", "g_color", "b_color", "w_color", "color_temp_kelvin", "effect"],
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "brightness": { "$ref": "#/$defs/byte" },
+        "color_mode": { "enum": ["rgbw", "color_temp"] },
+        "r_color": { "$ref": "#/$defs/byte" },
+        "g_color": { "$ref": "#/$defs/byte" },
+        "b_color": { "$ref": "#/$defs/byte" },
+        "w_color": { "$ref": "#/$defs/byte" },
+        "color_temp_kelvin": { "type": "integer", "minimum": -9223372036854775808, "maximum": 9223372036854775807 },
+        "effect": { "type": "string" }
+      }
+    },
+    "wledLight": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["enabled", "brightness", "pattern", "speed", "intensity", "r_color", "g_color", "b_color", "w_color"],
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "brightness": { "$ref": "#/$defs/byte" },
+        "pattern": { "type": "string" },
+        "speed": { "$ref": "#/$defs/percent" },
+        "intensity": { "$ref": "#/$defs/percent" },
+        "r_color": { "$ref": "#/$defs/byte" },
+        "g_color": { "$ref": "#/$defs/byte" },
+        "b_color": { "$ref": "#/$defs/byte" },
+        "w_color": { "$ref": "#/$defs/byte" }
+      }
+    }
+  },
+  "examples": [
+    {
+      "operation": "add_training_data",
+      "state": {
+        "local_snapshot": {
+          "apartment_sunlight": true,
+          "projector_on": false,
+          "office_lux": 240.5,
+          "living_room_lux": 75
+        },
+        "wiz_lights": {
+          "Kitchen 1": {
+            "enabled": true,
+            "brightness": 200,
+            "color_mode": "rgbw",
+            "r_color": 255,
+            "g_color": 100,
+            "b_color": 0,
+            "w_color": 0,
+            "color_temp_kelvin": 2700,
+            "effect": ""
+          },
+          "Kitchen 2": {
+            "enabled": false,
+            "brightness": 128,
+            "color_mode": "color_temp",
+            "r_color": 0,
+            "g_color": 0,
+            "b_color": 0,
+            "w_color": 255,
+            "color_temp_kelvin": 3000,
+            "effect": ""
+          }
+        },
+        "wled_lights": {
+          "Office": {
+            "enabled": true, "brightness": 180, "pattern": "Solid", "speed": 50, "intensity": 80,
+            "r_color": 0, "g_color": 0, "b_color": 0, "w_color": 255
+          },
+          "SUS": {
+            "enabled": false, "brightness": 0, "pattern": "Solid", "speed": 0, "intensity": 0,
+            "r_color": 0, "g_color": 0, "b_color": 0, "w_color": 0
+          },
+          "Bar": {
+            "enabled": true, "brightness": 255, "pattern": "Rainbow", "speed": 30, "intensity": 100,
+            "r_color": 255, "g_color": 64, "b_color": 32, "w_color": 0
+          },
+          "Couch": {
+            "enabled": true, "brightness": 64, "pattern": "Solid", "speed": 0, "intensity": 50,
+            "r_color": 160, "g_color": 80, "b_color": 20, "w_color": 0
+          },
+          "Upper Cabinet": {
+            "enabled": true, "brightness": 120, "pattern": "Solid", "speed": 0, "intensity": 60,
+            "r_color": 0, "g_color": 0, "b_color": 0, "w_color": 255
+          },
+          "Lower Cabinet": {
+            "enabled": true, "brightness": 100, "pattern": "Solid", "speed": 0, "intensity": 40,
+            "r_color": 0, "g_color": 0, "b_color": 0, "w_color": 200
+          }
+        }
+      }
+    }
+  ]
+}
