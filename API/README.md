@@ -18,3 +18,13 @@ $request | ConvertTo-Json -Depth 6 | python lighting.py
 
 The script keeps `db.sqlite3` and `model_state.npz` beside `lighting.py` and
 serializes concurrent calls that use those files.
+
+WiZ accepts `rgbw`, `color_temp`, and `brightness` color modes. In `brightness`
+mode, send the dimming level (0–255) and the active `effect` (or an empty string).
+RGBW channels and `color_temp_kelvin` remain required; send zero for these fields.
+The parser clears any stale color values and preserves the effect while lit.
+An off light or a zero brightness clears the effect and all output values.
+
+Brightness mode can represent a colored effect, so the lux model learns a separate
+brightness curve without assuming white output. Existing saved models remain
+compatible and learn the new terms from subsequent observations.

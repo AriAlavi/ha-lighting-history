@@ -115,7 +115,7 @@ class WLEDLight:
 class WIZLight:
     enabled: bool
     brighttness: int  # (0-255)
-    color_mode: str  # (rgbw, color_temp)
+    color_mode: str  # (rgbw, color_temp, brightness)
     r_color: int  # (0-255)
     g_color: int  # (0-255)
     b_color: int  # (0-255)
@@ -139,6 +139,9 @@ class WIZLight:
             "color_temp": warmth,
             "out.white*color_temp": white * warmth,
         }
+        # Brightness mode may be an effect with unknown colors, not white output.
+        if self.color_mode == "brightness":
+            terms |= curve("color_mode=brightness*brightness", brightness)
         terms |= curve("out.white", white)
         for channel in "rgbw":
             terms[f"{channel}_color"] = getattr(self, f"{channel}_color") / 255

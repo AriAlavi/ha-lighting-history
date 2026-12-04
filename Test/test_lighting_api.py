@@ -80,6 +80,27 @@ class LightingScriptTest(unittest.TestCase):
                 ORDER BY p.id
             """).fetchall(), [(75.0, 75.0, 75.0), (120.0, 120.0, lux)])
 
+    def test_brightness_mode_trains_evaluates_and_records_predictions(self):
+        light = self.state["wiz_lights"]["Kitchen 1"]
+        light.update(color_mode="brightness", brightness=64, effect="Ocean")
+        self.assertEqual(self.request("add_training_data"), {"trained": False})
+        light["brightness"] = 255
+        self.state["local_snapshot"]["living_room_lux"] = 120
+        self.assertEqual(self.request("add_training_data"), {"trained": True})
+        light["brightness"] = 64
+        lux = self.request("evaluate")["estimated_living_room_lux"]
+        self.assertLess(lux, 120)
+        with closing(sqlite3.connect(self.root / "db.sqlite3")) as db:
+            self.assertEqual(db.execute("""
+                SELECT color_mode, brightness, r_color, g_color, b_color, w_color,
+                       color_temp_kelvin, effect
+                FROM prediction_wiz_lights WHERE source = 'Kitchen 1'
+                ORDER BY snapshot_id
+            """).fetchall(), [
+                ("brightness", 255, 0, 0, 0, 0, 0, "Ocean"),
+                ("brightness", 64, 0, 0, 0, 0, 0, "Ocean"),
+            ])
+
     def test_invalid_requests_have_no_side_effects(self):
         del self.state["local_snapshot"]["office_lux"]
         for payload in (

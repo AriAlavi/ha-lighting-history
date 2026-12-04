@@ -108,7 +108,7 @@
       "properties": {
         "enabled": { "type": "boolean" },
         "brightness": { "$ref": "#/$defs/byte" },
-        "color_mode": { "enum": ["rgbw", "color_temp"] },
+        "color_mode": { "enum": ["rgbw", "color_temp", "brightness"] },
         "r_color": { "$ref": "#/$defs/byte" },
         "g_color": { "$ref": "#/$defs/byte" },
         "b_color": { "$ref": "#/$defs/byte" },

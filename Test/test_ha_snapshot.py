@@ -86,6 +86,27 @@ class SnapshotContractTest(unittest.TestCase):
         self.assertEqual(snapshot.wled_lights[WLEDLightSource.BAR],
                          WLEDLight(True, 255, "Rainbow", 30, 100, 255, 64, 32, 0))
 
+    def test_brightness_mode_normalizes_and_round_trips(self):
+        for enabled, brightness, effect in (
+            (True, 128, "Ocean"), (True, 255, ""),
+            (False, 128, "Ocean"), (True, 0, "Ocean"),
+        ):
+            with self.subTest(enabled=enabled, brightness=brightness, effect=effect):
+                payload = json.loads(EXAMPLE)
+                payload["wiz_lights"]["Kitchen 1"].update(
+                    enabled=enabled, brightness=brightness,
+                    color_mode="brightness", effect=effect,
+                )
+                snapshot = HomeAssistantSnapshotFromJSON(json.dumps(payload))
+                level = brightness if enabled else 0
+                self.assertEqual(snapshot.wiz_lights[WizLightSource.KITCHEN_1],
+                                 WIZLight(enabled, level, "brightness", 0, 0, 0, 0, 0,
+                                          effect if level else ""))
+                with temporary_database():
+                    repository.save_snapshot(snapshot)
+                    self.assertEqual(repository.get_last_snapshot(timedelta(minutes=5)).data,
+                                     snapshot)
+
     def test_lux_readings_are_saved_with_each_snapshot(self):
         payload = json.loads(EXAMPLE)
         readings = [(0, 12.75), (83.5, 0)]

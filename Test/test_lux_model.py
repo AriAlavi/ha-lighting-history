@@ -13,7 +13,7 @@ import numpy as np
 from API.contract import CONTRACT
 from API.ha_snapshot import HomeAssistantSnapshotFromJSON
 from Data.ha_snapshot import HomeAssistantSnapshot
-from Data.lights import WLEDLightSource
+from Data.lights import WIZLight, WLEDLightSource
 from Model.evaluate import Evaluate, predict_lux
 from Model.model import PRIOR_VARIANCE, RLSModel
 from Model.train import TrainModel
@@ -65,6 +65,23 @@ class SnapshotDiffTest(unittest.TestCase):
         self.assertEqual(couch.terms["pattern=Solid"], -1.0)
         self.assertAlmostEqual(couch.terms["brightness"], 100 / 255)
         self.assertEqual(after.diff(before).wled_lights[COUCH].brightness, -100)
+
+    def test_brightness_mode_curve_and_transitions(self):
+        brightness = WIZLight(True, 128, "brightness", 0, 0, 0, 0, 0, "Ocean")
+        terms = brightness.terms()
+        self.assertEqual(terms["color_mode=brightness"], 1.0)
+        self.assertEqual(terms["effect=Ocean*brightness"], 128 / 255)
+        self.assertEqual(terms["out.white"], 0.0)
+        for power, suffix in ((1, ""), (2, "^2"), (3, "^3")):
+            key = f"color_mode=brightness*brightness{suffix}"
+            self.assertAlmostEqual(terms[key], (128 / 255) ** power)
+            for other in (
+                WIZLight(True, 128, "rgbw", 255, 0, 0, 0, 0, ""),
+                WIZLight(True, 128, "color_temp", 0, 0, 0, 0, 2700, ""),
+                WIZLight(False, 0, "brightness", 0, 0, 0, 0, 0, ""),
+            ):
+                self.assertAlmostEqual(other.diff(brightness).terms[key], terms[key])
+                self.assertAlmostEqual(brightness.diff(other).terms[key], -terms[key])
 
     def test_lux_sensors_are_reported_but_not_model_inputs(self):
         before = example_snapshot()
